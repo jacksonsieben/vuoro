@@ -2,7 +2,7 @@
 # Binary package built from the release .deb. Update with
 # packaging/aur/update.sh <version> after a release is published.
 pkgname=vuoro-bin
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="A digital KVM: switch monitor inputs over DDC/CI when your KVM moves USB devices"
 arch=('x86_64' 'aarch64')
