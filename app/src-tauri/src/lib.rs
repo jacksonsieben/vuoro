@@ -7,6 +7,7 @@
 //! stays running is the tray and the engine.
 
 mod setup;
+mod updates;
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -57,6 +58,27 @@ struct Status {
 struct TrayItems {
     status: MenuItem<Wry>,
     pause: CheckMenuItem<Wry>,
+    update: MenuItem<Wry>,
+}
+
+/// The tray's update entry follows the update status.
+pub(crate) fn set_update_menu(app: &AppHandle, s: &updates::UpdateStatus) {
+    let state = app.state::<AppState>();
+    let tray = state.tray.lock().unwrap();
+    let Some(items) = tray.as_ref() else { return };
+    let (text, enabled) = if !s.supported {
+        (format!("vuoro {}", s.current), false)
+    } else if s.installing {
+        ("Updating…".to_string(), false)
+    } else if let Some(v) = &s.available {
+        (format!("Install update {v} and restart"), true)
+    } else if s.checking {
+        ("Checking for updates…".to_string(), false)
+    } else {
+        (format!("Check for updates (vuoro {})", s.current), true)
+    };
+    let _ = items.update.set_text(text);
+    let _ = items.update.set_enabled(enabled);
 }
 
 #[derive(Default)]
@@ -206,13 +228,14 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
+    let update = MenuItem::with_id(app, "update", "Check for updates", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit vuoro", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(
         app,
         &[
-            &status, &sep1, &here, &away, &pause, &sep2, &settings, &quit,
+            &status, &sep1, &here, &away, &pause, &sep2, &settings, &update, &quit,
         ],
     )?;
 
@@ -231,6 +254,16 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 set_paused_inner(app, paused);
             }
             "settings" => open_settings(app),
+            "update" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if updates::status(&app).available.is_some() {
+                        updates::install_now(&app).await;
+                    } else {
+                        updates::check(&app, false).await;
+                    }
+                });
+            }
             "quit" => {
                 with_engine(app, |h| h.send(Command::Stop));
                 app.exit(0);
@@ -249,7 +282,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
 
-    *app.state::<AppState>().tray.lock().unwrap() = Some(TrayItems { status, pause });
+    *app.state::<AppState>().tray.lock().unwrap() = Some(TrayItems {
+        status,
+        pause,
+        update,
+    });
     Ok(())
 }
 
@@ -364,6 +401,22 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Res<bool> {
 }
 
 #[tauri::command]
+fn update_status(app: AppHandle) -> updates::UpdateStatus {
+    updates::status(&app)
+}
+
+#[tauri::command]
+async fn check_update(app: AppHandle) -> updates::UpdateStatus {
+    updates::check(&app, false).await;
+    updates::status(&app)
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle) {
+    updates::install_now(&app).await;
+}
+
+#[tauri::command]
 fn system_check() -> setup::SystemCheck {
     setup::check()
 }
@@ -423,7 +476,9 @@ fn run_app(hidden: bool) {
             MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
         ))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
+        .manage(updates::Updates::default())
         .invoke_handler(tauri::generate_handler![
             known_inputs,
             list_monitors,
@@ -439,13 +494,17 @@ fn run_app(hidden: bool) {
             set_autostart,
             system_check,
             fix_ddc_access,
-            try_input
+            try_input,
+            update_status,
+            check_update,
+            install_update
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             build_tray(app.handle())?;
             start_engine(app.handle());
+            updates::init(app.handle());
             let first_run = Config::load(&Config::default_path())
                 .map(|c| c.triggers.is_empty())
                 .unwrap_or(true);

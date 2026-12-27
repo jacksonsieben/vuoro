@@ -4,10 +4,12 @@
     api,
     hex,
     onStatus,
+    onUpdate,
     usbLabel,
     type Config,
     type EngineStatus,
     type SystemCheck,
+    type UpdateStatus,
     type InputOption,
     type MonitorInfo,
     type MonitorRule,
@@ -30,6 +32,7 @@
   let check = $state<SystemCheck | null>(null);
   let autostart = $state<boolean | null>(null);
   let fixing = $state(false);
+  let update = $state<UpdateStatus | null>(null);
 
   // ---- loading -------------------------------------------------------------
 
@@ -62,7 +65,10 @@
 
   onMount(() => {
     let unlisten = () => {};
+    let unlistenUpdate = () => {};
     onStatus((s) => (engine = s)).then((u) => (unlisten = u));
+    onUpdate((s) => (update = s)).then((u) => (unlistenUpdate = u));
+    api.updateStatus().then((s) => (update = s));
     (async () => {
       [engine, check, autostart] = await Promise.all([
         api.status(),
@@ -80,6 +86,7 @@
     return () => {
       clearInterval(t);
       unlisten();
+      unlistenUpdate();
     };
   });
 
@@ -220,6 +227,26 @@
       flash(String(e));
     }
   }
+
+  function ago(secs: string | null): string {
+    if (!secs) return "";
+    const m = Math.round((Date.now() / 1000 - Number(secs)) / 60);
+    if (m < 1) return "just now";
+    if (m < 60) return `${m} min ago`;
+    const h = Math.round(m / 60);
+    return h < 24 ? `${h} h ago` : `${Math.round(h / 24)} d ago`;
+  }
+
+  let updateLine = $derived.by(() => {
+    const u = update;
+    if (!u) return "";
+    if (!u.supported) return u.unsupported_reason ?? "Updates aren't available for this build.";
+    if (u.installing) return `Installing ${u.available}… vuoro restarts by itself.`;
+    if (u.checking) return "Checking…";
+    if (u.error) return `Couldn't check: ${u.error}`;
+    if (u.available) return `Version ${u.available} is ready to install.`;
+    return u.last_checked ? `Up to date · checked ${ago(u.last_checked)}` : "Checks a few seconds after start, then every 6 hours.";
+  });
 
   async function sendNow(side: "here" | "away") {
     await api.applyNow(side);
@@ -423,6 +450,34 @@
               {/if}
             </div>
           </li>
+        {/if}
+        {#if update}
+          <li>
+            <div class="row">
+              <span class="grow">
+                <span class="name">vuoro {update.current}</span>
+                <span class="hint">{updateLine}</span>
+              </span>
+              {#if update.supported}
+                {#if update.available}
+                  <button class="solid" disabled={update.installing} onclick={() => api.installUpdate()}>Install and restart</button>
+                {:else}
+                  <button class="ghost" disabled={update.checking || update.installing} onclick={async () => (update = await api.checkUpdate())}>Check now</button>
+                {/if}
+              {/if}
+            </div>
+          </li>
+          {#if update.supported}
+            <li>
+              <label class="row">
+                <span class="grow">
+                  <span class="name">Install updates automatically</span>
+                  <span class="hint">Downloads, checks the signature, installs and restarts in a second.</span>
+                </span>
+                <input type="checkbox" class="switch" bind:checked={config.auto_update} />
+              </label>
+            </li>
+          {/if}
         {/if}
         {#if autostart !== null}
           <li>

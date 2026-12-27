@@ -22,6 +22,7 @@ vuoro-core.workspace = true
 vuoro = { path = "../../crates/vuoro-cli" }
 anyhow.workspace = true
 serde.workspace = true
+serde_json = "1"
 tracing.workspace = true
 clap = { version = "4", features = ["derive"] }
 # linux-ksni: the tray speaks StatusNotifierItem over D-Bus itself, so no
@@ -29,3 +30,4 @@ clap = { version = "4", features = ["derive"] }
 tauri = { version = "2", features = ["tray-icon", "image-png", "linux-ksni"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"

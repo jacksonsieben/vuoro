@@ -35,6 +35,8 @@ pub struct Config {
     /// Read the input back after switching, and retry once if the monitor
     /// did not take it.
     pub verify: bool,
+    /// The app installs updates by itself (the CLI ignores this).
+    pub auto_update: bool,
     pub triggers: Vec<Trigger>,
     pub monitors: Vec<MonitorRule>,
 }
@@ -45,6 +47,7 @@ impl Default for Config {
             trigger_mode: TriggerMode::Any,
             debounce_ms: 400,
             verify: true,
+            auto_update: true,
             triggers: Vec::new(),
             monitors: Vec::new(),
         }

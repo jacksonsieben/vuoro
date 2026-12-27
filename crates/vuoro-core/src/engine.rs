@@ -336,6 +336,11 @@ impl Engine {
     }
 }
 
+#[cfg(not(test))]
+const LOCK_WAIT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const LOCK_WAIT: Duration = Duration::from_millis(300);
+
 /// An exclusive lock next to the config file, held for the engine's life.
 fn take_lock(config: &Path) -> Result<File> {
     let path = config.with_file_name("engine.lock");
@@ -343,12 +348,19 @@ fn take_lock(config: &Path) -> Result<File> {
         std::fs::create_dir_all(dir)?;
     }
     let f = File::create(&path).with_context(|| format!("creating {}", path.display()))?;
-    match f.try_lock() {
-        Ok(()) => Ok(f),
-        Err(std::fs::TryLockError::WouldBlock) => {
-            bail!("another vuoro is already running (lock {})", path.display())
+    // Wait a little: after an update the old process may still be exiting.
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                bail!("another vuoro is already running (lock {})", path.display())
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
-        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
 }
 

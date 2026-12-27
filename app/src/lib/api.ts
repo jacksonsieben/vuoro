@@ -30,6 +30,7 @@ export interface Config {
   trigger_mode: TriggerMode;
   debounce_ms: number;
   verify: boolean;
+  auto_update: boolean;
   triggers: UsbTrigger[];
   monitors: MonitorRule[];
 }
@@ -73,6 +74,23 @@ export interface SystemCheck {
   can_fix: boolean;
 }
 
+export interface UpdateStatus {
+  current: string;
+  supported: boolean;
+  unsupported_reason: string | null;
+  available: string | null;
+  checking: boolean;
+  installing: boolean;
+  error: string | null;
+  last_checked: string | null;
+}
+
+/** Subscribe to update status pushes; returns an unsubscribe function. */
+export async function onUpdate(cb: (s: UpdateStatus) => void): Promise<() => void> {
+  if (!inTauri) return () => {};
+  return tauriListen<UpdateStatus>("update", (e) => cb(e.payload));
+}
+
 /** Subscribe to engine status pushes; returns an unsubscribe function. */
 export async function onStatus(cb: (s: EngineStatus) => void): Promise<() => void> {
   if (!inTauri) return () => {};
@@ -93,6 +111,9 @@ export const api = {
   applyNow: (side: "here" | "away") => invoke<void>("apply_now", { side }),
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
+  updateStatus: () => invoke<UpdateStatus>("update_status"),
+  checkUpdate: () => invoke<UpdateStatus>("check_update"),
+  installUpdate: () => invoke<void>("install_update"),
   systemCheck: () => invoke<SystemCheck>("system_check"),
   fixDdcAccess: () => invoke<SystemCheck>("fix_ddc_access"),
   tryInput: (key: string, input: number, seconds: number) =>

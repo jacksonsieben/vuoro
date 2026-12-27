@@ -3,6 +3,7 @@ let config = {
   trigger_mode: "any",
   debounce_ms: 400,
   verify: true,
+  auto_update: true,
   triggers: [{ kind: "usb", name: "Logitech USB Receiver", vendor_id: 0x046d, product_id: 0xc548 }],
   monitors: [{ id: "AUS:XG27AQDMGR:TCLMTF153003", name: "ASUS XG27AQDMG", enabled: true, here: 0x0f, away: 0x11 }],
 };
@@ -43,6 +44,9 @@ export async function mockInvoke(cmd: string, args?: Record<string, unknown>): P
     case "set_autostart": autostart = args!.enabled as boolean; return autostart;
     case "system_check": return { os: "linux", ddc_access: "ok", detail: "9 i2c buses reachable.", can_fix: false };
     case "fix_ddc_access": return { os: "linux", ddc_access: "ok", detail: "9 i2c buses reachable.", can_fix: false };
+    case "update_status": case "check_update":
+      return { current: "0.1.1", supported: true, unsupported_reason: null, available: null, checking: false, installing: false, error: null, last_checked: String(Math.floor(Date.now() / 1000) - 600) };
+    case "install_update": return;
     case "try_input": await wait(1500); return "Back on DisplayPort 1";
     default: throw new Error(`mock: unknown command ${cmd}`);
   }
