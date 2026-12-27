@@ -81,7 +81,8 @@ export async function onStatus(cb: (s: EngineStatus) => void): Promise<() => voi
 
 export const api = {
   knownInputs: () => invoke<InputOption[]>("known_inputs"),
-  monitors: () => invoke<MonitorInfo[]>("list_monitors"),
+  monitors: (opts: { rescan?: boolean; caps?: boolean } = {}) =>
+    invoke<MonitorInfo[]>("list_monitors", { rescan: opts.rescan ?? false, caps: opts.caps ?? false }),
   usb: () => invoke<UsbDevice[]>("list_usb"),
   configPath: () => invoke<string>("config_path"),
   load: () => invoke<Config>("load_config"),

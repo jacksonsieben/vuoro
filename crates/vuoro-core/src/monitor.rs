@@ -106,33 +106,32 @@ fn enumerate() -> Vec<(String, String, Display)> {
 /// `with_capabilities` also reads the capabilities string, which takes up to
 /// a second per monitor.
 pub fn list(with_capabilities: bool) -> Vec<MonitorInfo> {
-    enumerate()
-        .into_iter()
-        .map(|(key, name, mut d)| {
-            let current_input = read_input(&mut d).ok();
-            let advertised_inputs = if with_capabilities && current_input.is_some() {
-                d.handle
-                    .capabilities()
-                    .ok()
-                    .and_then(|c| {
-                        c.vcp_features
-                            .get(&VCP_INPUT_SOURCE)
-                            .map(|f| f.values.keys().map(|v| *v as u16).collect())
-                    })
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            MonitorInfo {
-                key,
-                name,
-                location: location(&d),
-                ddc: current_input.is_some(),
-                current_input,
-                advertised_inputs,
-            }
+    Monitors::new().infos(with_capabilities)
+}
+
+fn info(key: &str, name: &str, d: &mut Display, advertised: Option<&Vec<u16>>) -> MonitorInfo {
+    let current_input = read_input(d).ok();
+    MonitorInfo {
+        key: key.to_string(),
+        name: name.to_string(),
+        location: location(d),
+        ddc: current_input.is_some(),
+        current_input,
+        advertised_inputs: advertised.cloned().unwrap_or_default(),
+    }
+}
+
+/// The input values a monitor lists in its capabilities string.
+fn advertised_inputs(d: &mut Display) -> Vec<u16> {
+    d.handle
+        .capabilities()
+        .ok()
+        .and_then(|c| {
+            c.vcp_features
+                .get(&VCP_INPUT_SOURCE)
+                .map(|f| f.values.keys().map(|v| *v as u16).collect())
         })
-        .collect()
+        .unwrap_or_default()
 }
 
 fn read_input(d: &mut Display) -> Result<u16> {
@@ -155,13 +154,33 @@ fn read_input(d: &mut Display) -> Result<u16> {
 #[derive(Default)]
 pub struct Monitors {
     displays: Vec<(String, String, Display)>,
+    /// Capabilities never change, and reading them takes up to a second per
+    /// monitor: read once per key.
+    caps: HashMap<String, Vec<u16>>,
 }
 
 impl Monitors {
     pub fn new() -> Self {
         Self {
             displays: enumerate(),
+            caps: HashMap::new(),
         }
+    }
+
+    /// Every monitor with its current input. `with_capabilities` also reads
+    /// (once, then from cache) the inputs each monitor advertises.
+    pub fn infos(&mut self, with_capabilities: bool) -> Vec<MonitorInfo> {
+        let mut out = Vec::with_capacity(self.displays.len());
+        for (key, name, d) in self.displays.iter_mut() {
+            let mut i = info(key, name, d, self.caps.get(key));
+            if with_capabilities && i.ddc && !self.caps.contains_key(key) {
+                let adv = advertised_inputs(d);
+                i.advertised_inputs = adv.clone();
+                self.caps.insert(key.clone(), adv);
+            }
+            out.push(i);
+        }
+        out
     }
 
     /// Whether a monitor with this key was found.

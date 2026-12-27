@@ -59,13 +59,19 @@ pub enum Event {
 }
 
 /// Something to tell a running engine.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Command {
     /// Switch every monitor to its input for this side now, whatever the
     /// triggers say.
     Apply(Presence),
     /// Look for monitors again (one was plugged in).
     Rescan,
+    /// Send the monitors the engine holds, without enumerating again, which
+    /// would take seconds; `caps` adds the advertised inputs (cached).
+    ListMonitors {
+        caps: bool,
+        reply: Sender<Vec<monitor::MonitorInfo>>,
+    },
     Stop,
 }
 
@@ -253,6 +259,9 @@ impl Engine {
                     apply(&self.config, &mut self.monitors, p, &*self.emit);
                 }
                 Ok(Msg::Cmd(Command::Rescan)) => self.monitors.refresh(),
+                Ok(Msg::Cmd(Command::ListMonitors { caps, reply })) => {
+                    let _ = reply.send(self.monitors.infos(caps));
+                }
                 Ok(Msg::Cmd(Command::Stop)) => return Ok(()),
                 Err(RecvTimeoutError::Timeout) => {
                     if pending.take().is_some() {

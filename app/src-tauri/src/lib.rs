@@ -278,9 +278,27 @@ fn known_inputs() -> Vec<InputOption> {
         .collect()
 }
 
+/// Monitors, from the engine's open handles when it runs (instant), else by
+/// enumerating (seconds). `rescan` looks for monitors again first; `caps`
+/// adds each monitor's advertised inputs.
 #[tauri::command]
-async fn list_monitors() -> Res<Vec<MonitorInfo>> {
-    blocking(|| Ok(monitor::list(true))).await
+async fn list_monitors(app: AppHandle, rescan: bool, caps: bool) -> Res<Vec<MonitorInfo>> {
+    let engine = app.state::<AppState>().engine.lock().unwrap().clone();
+    blocking(move || {
+        if let Some(h) = engine {
+            if rescan {
+                h.send(Command::Rescan);
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            h.send(Command::ListMonitors { caps, reply: tx });
+            // The engine may be busy switching; enumerating would race it.
+            if let Ok(list) = rx.recv_timeout(Duration::from_secs(30)) {
+                return Ok(list);
+            }
+        }
+        Ok(monitor::list(caps))
+    })
+    .await
 }
 
 #[tauri::command]

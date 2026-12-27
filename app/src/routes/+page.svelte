@@ -33,14 +33,23 @@
 
   // ---- loading -------------------------------------------------------------
 
-  async function scan() {
+  // Until the first answer, configured monitors are unknown, not absent.
+  let scanned = $state(false);
+
+  async function scan(rescan = false) {
     scanning = true;
     try {
-      [monitors, devices] = await Promise.all([api.monitors(), api.usb()]);
+      // Current inputs first (instant from the engine), then the advertised
+      // inputs, which a monitor can take a second to report.
+      [monitors, devices] = await Promise.all([api.monitors({ rescan }), api.usb()]);
+      scanned = true;
+      scanning = false;
+      monitors = await api.monitors({ caps: true });
     } catch (e) {
       flash(String(e));
     } finally {
       scanning = false;
+      scanned = true;
     }
   }
 
@@ -141,6 +150,7 @@
       info: m,
       rule: config?.monitors.find((r) => r.id === m.key),
     }));
+    if (!scanned) return out;
     for (const r of config?.monitors ?? []) {
       if (!out.some((o) => o.key === r.id)) out.push({ key: r.id, rule: r });
     }
@@ -323,10 +333,10 @@
           <h2>Monitors</h2>
           <p class="hint">Pick the input each monitor shows while the desk is here, and once it moves away.</p>
         </div>
-        <button class="ghost" onclick={scan} disabled={scanning}>{scanning ? "Scanning…" : "Rescan"}</button>
+        <button class="ghost" onclick={() => scan(true)} disabled={scanning}>{scanning ? "Scanning…" : "Rescan"}</button>
       </div>
 
-      {#if scanning && monitors.length === 0}
+      {#if !scanned}
         <div class="card skeleton">Looking for monitors over DDC/CI…</div>
       {/if}
 
@@ -336,7 +346,7 @@
         <article class={["card", { muted: !row.info || !ok || r?.enabled === false }]}>
           <div class="card-head">
             <div class="grow">
-              <div class="name big">{r?.name || row.info?.name || row.key}</div>
+              <div class="name big">{row.info?.name || r?.name || row.key}</div>
               <div class="meta">
                 {#if !row.info}
                   <span class="badge off">Not connected</span>
