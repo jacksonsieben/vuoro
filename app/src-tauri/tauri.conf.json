@@ -10,17 +10,9 @@
     "frontendDist": "../build"
   },
   "app": {
-    "windows": [
-      {
-        "title": "vuoro",
-        "width": 760,
-        "height": 680,
-        "minWidth": 560,
-        "minHeight": 480
-      }
-    ],
+    "windows": [],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {
@@ -34,5 +26,5 @@
       "icons/icon.ico"
     ]
   },
-  "mainBinaryName": "vuoro-settings"
+  "mainBinaryName": "vuoro"
 }

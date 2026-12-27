@@ -1,11 +1,19 @@
 //! The daemon loop: wait for the USB bus to settle, decide whether the
 //! triggers are here or away, and switch monitors when that changes.
+//!
+//! It runs on its own thread. The tray app talks to it through an
+//! [`EngineHandle`] and hears back through [`Event`]s; the CLI just logs.
 
-use std::path::PathBuf;
-use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use crate::config::{Config, TriggerMode};
@@ -13,10 +21,57 @@ use crate::inputs::input_name;
 use crate::{monitor, usb};
 
 /// Where the desk is: with this computer, or with the other one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Presence {
     Here,
     Away,
+}
+
+impl Presence {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Presence::Here => "here",
+            Presence::Away => "away",
+        }
+    }
+}
+
+/// What the engine reports as it works.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    /// Presence now; `None` when no triggers are configured.
+    Presence {
+        presence: Option<Presence>,
+    },
+    /// A monitor was switched (or tried to be).
+    Switched {
+        monitor: String,
+        input: u16,
+        ok: bool,
+        message: String,
+    },
+    ConfigReloaded,
+    Paused {
+        paused: bool,
+    },
+}
+
+/// Something to tell a running engine.
+#[derive(Debug, Clone, Copy)]
+pub enum Command {
+    /// Switch every monitor to its input for this side now, whatever the
+    /// triggers say.
+    Apply(Presence),
+    /// Look for monitors again (one was plugged in).
+    Rescan,
+    Stop,
+}
+
+enum Msg {
+    Usb,
+    Cmd(Command),
 }
 
 /// Decide presence from the devices connected now.
@@ -32,9 +87,9 @@ pub fn presence(config: &Config, devices: &[usb::UsbDevice]) -> Option<Presence>
     Some(if here { Presence::Here } else { Presence::Away })
 }
 
-/// Switch every enabled monitor to its input for `p`. Errors are logged, not
-/// returned, so one unreachable monitor does not stop the others.
-pub fn apply(config: &Config, monitors: &mut monitor::Monitors, p: Presence) {
+/// Switch every enabled monitor to its input for `p`. One unreachable
+/// monitor does not stop the others; each outcome goes to `emit`.
+pub fn apply(config: &Config, monitors: &mut monitor::Monitors, p: Presence, emit: &dyn Fn(Event)) {
     for rule in config.monitors.iter().filter(|m| m.enabled) {
         let Some(input) = (match p {
             Presence::Here => rule.here,
@@ -43,19 +98,55 @@ pub fn apply(config: &Config, monitors: &mut monitor::Monitors, p: Presence) {
             continue;
         };
         let label = if rule.name.is_empty() {
-            &rule.id
+            rule.id.clone()
         } else {
-            &rule.name
+            rule.name.clone()
         };
-        match monitors.switch(&rule.id, input, config.verify) {
-            Ok(Some(now)) if now != input => warn!(
-                "{label}: asked for {} but it shows {}",
-                input_name(input),
-                input_name(now)
+        let (ok, message) = match monitors.switch(&rule.id, input, config.verify) {
+            Ok(Some(now)) if now != input => (
+                false,
+                format!(
+                    "asked for {} but it shows {}",
+                    input_name(input),
+                    input_name(now)
+                ),
             ),
-            Ok(_) => info!("{label} → {}", input_name(input)),
-            Err(e) => warn!("{label}: {e:#}"),
+            Ok(_) => (true, format!("→ {}", input_name(input))),
+            Err(e) => (false, format!("{e:#}")),
+        };
+        if ok {
+            info!("{label} {message}");
+        } else {
+            warn!("{label}: {message}");
         }
+        emit(Event::Switched {
+            monitor: label,
+            input,
+            ok,
+            message,
+        });
+    }
+}
+
+/// Talk to an engine running on its own thread.
+#[derive(Clone)]
+pub struct EngineHandle {
+    tx: Sender<Msg>,
+    paused: Arc<AtomicBool>,
+}
+
+impl EngineHandle {
+    pub fn send(&self, c: Command) {
+        let _ = self.tx.send(Msg::Cmd(c));
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    /// While paused the engine keeps watching but switches nothing.
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
     }
 }
 
@@ -65,10 +156,17 @@ pub struct Engine {
     mtime: Option<SystemTime>,
     last: Option<Presence>,
     monitors: monitor::Monitors,
+    paused: Arc<AtomicBool>,
+    emit: Box<dyn Fn(Event) + Send>,
+    _lock: File,
 }
 
 impl Engine {
-    pub fn new(path: PathBuf) -> Result<Self> {
+    /// Load the config and find the monitors. Fails if another vuoro engine
+    /// already runs for this user, so a tray app and a `vuoro run` service
+    /// never fight over the screens.
+    pub fn new(path: PathBuf, emit: impl Fn(Event) + Send + 'static) -> Result<Self> {
+        let lock = take_lock(&path)?;
         let config = Config::load(&path)?;
         let mtime = mtime(&path);
         info!("looking for monitors");
@@ -79,67 +177,42 @@ impl Engine {
             mtime,
             last: None,
             monitors,
+            paused: Arc::new(AtomicBool::new(false)),
+            emit: Box::new(emit),
+            _lock: lock,
         })
     }
 
-    /// Re-read the config if the file changed (the settings app saved it).
-    fn reload_if_changed(&mut self) {
-        let m = mtime(&self.path);
-        if m == self.mtime {
-            return;
-        }
-        self.mtime = m;
-        match Config::load(&self.path) {
-            Ok(c) => {
-                info!("config reloaded");
-                self.config = c;
-                // Re-evaluate against the new triggers without acting on
-                // the current state: saving settings must not flip screens.
-                self.last = None;
-            }
-            Err(e) => warn!("keeping the old config: {e:#}"),
-        }
-    }
-
-    /// Look at the bus now and switch if presence changed. The first call
-    /// only records the state, so starting the daemon never flips a screen.
-    fn evaluate(&mut self) {
-        let devices = match usb::list() {
-            Ok(d) => d,
-            Err(e) => return warn!("listing USB devices: {e:#}"),
-        };
-        let Some(p) = presence(&self.config, &devices) else {
-            return debug!("no triggers configured");
-        };
-        match self.last {
-            None => info!(
-                "triggers are {}",
-                if p == Presence::Here { "here" } else { "away" }
-            ),
-            Some(prev) if prev != p => {
-                info!(
-                    "triggers went {}",
-                    if p == Presence::Here { "here" } else { "away" }
-                );
-                apply(&self.config, &mut self.monitors, p);
-            }
-            Some(_) => {}
-        }
-        self.last = Some(p);
-    }
-
-    /// Run forever.
-    pub fn run(mut self) -> Result<()> {
-        info!("config: {}", self.path.display());
+    /// Run on a new thread; returns the handle to control it.
+    pub fn spawn(self) -> Result<(EngineHandle, JoinHandle<Result<()>>)> {
         let (tx, rx) = channel();
+        let handle = EngineHandle {
+            tx: tx.clone(),
+            paused: self.paused.clone(),
+        };
+        let join = std::thread::Builder::new()
+            .name("vuoro-engine".into())
+            .spawn(move || self.run_with(tx, rx))?;
+        Ok((handle, join))
+    }
+
+    /// Run on this thread forever (the CLI daemon).
+    pub fn run(self) -> Result<()> {
+        let (tx, rx) = channel();
+        self.run_with(tx, rx)
+    }
+
+    fn run_with(mut self, tx: Sender<Msg>, rx: Receiver<Msg>) -> Result<()> {
+        info!("config: {}", self.path.display());
         std::thread::Builder::new()
             .name("usb-watch".into())
             .spawn(move || {
-                if let Err(e) = usb::watch(tx) {
+                if let Err(e) = usb::watch(|| tx.send(Msg::Usb).is_ok()) {
                     warn!("USB hotplug watch stopped: {e:#}");
                 }
             })?;
         self.evaluate();
+        let mut was_paused = false;
         // Debounce: act once the bus has been quiet for `debounce_ms`.
         let mut pending: Option<Instant> = None;
         loop {
@@ -149,7 +222,13 @@ impl Engine {
                 None => Duration::from_secs(2),
             };
             match rx.recv_timeout(wait) {
-                Ok(()) => pending = Some(Instant::now()),
+                Ok(Msg::Usb) => pending = Some(Instant::now()),
+                Ok(Msg::Cmd(Command::Apply(p))) => {
+                    info!("switching to {} by hand", p.as_str());
+                    apply(&self.config, &mut self.monitors, p, &*self.emit);
+                }
+                Ok(Msg::Cmd(Command::Rescan)) => self.monitors.refresh(),
+                Ok(Msg::Cmd(Command::Stop)) => return Ok(()),
                 Err(RecvTimeoutError::Timeout) => {
                     if pending.take().is_some() {
                         self.evaluate();
@@ -159,15 +238,87 @@ impl Engine {
                         self.evaluate();
                     }
                 }
-                Err(RecvTimeoutError::Disconnected) => {
-                    anyhow::bail!("USB hotplug watch ended")
+                Err(RecvTimeoutError::Disconnected) => bail!("USB hotplug watch ended"),
+            }
+            let paused = self.paused.load(Ordering::Relaxed);
+            if paused != was_paused {
+                was_paused = paused;
+                info!("{}", if paused { "paused" } else { "resumed" });
+                (self.emit)(Event::Paused { paused });
+            }
+        }
+    }
+
+    /// Re-read the config if the file changed (the settings window saved it).
+    fn reload_if_changed(&mut self) {
+        let m = mtime(&self.path);
+        if m == self.mtime {
+            return;
+        }
+        self.mtime = m;
+        match Config::load(&self.path) {
+            Ok(c) => {
+                info!("config reloaded");
+                let new_monitors = c.monitors.iter().any(|r| !self.monitors.has(&r.id));
+                self.config = c;
+                if new_monitors {
+                    self.monitors.refresh();
+                }
+                // Re-evaluate against the new triggers without acting on
+                // the current state: saving settings must not flip screens.
+                self.last = None;
+                (self.emit)(Event::ConfigReloaded);
+            }
+            Err(e) => warn!("keeping the old config: {e:#}"),
+        }
+    }
+
+    /// Look at the bus now and switch if presence changed. The first call
+    /// only records the state, so starting the engine never flips a screen.
+    fn evaluate(&mut self) {
+        let devices = match usb::list() {
+            Ok(d) => d,
+            Err(e) => return warn!("listing USB devices: {e:#}"),
+        };
+        let p = presence(&self.config, &devices);
+        let changed = p != self.last;
+        match (self.last, p) {
+            (_, None) => debug!("no triggers configured"),
+            (None, Some(p)) => info!("triggers are {}", p.as_str()),
+            (Some(prev), Some(p)) if prev != p => {
+                info!("triggers went {}", p.as_str());
+                if self.paused.load(Ordering::Relaxed) {
+                    info!("paused, not switching");
+                } else {
+                    apply(&self.config, &mut self.monitors, p, &*self.emit);
                 }
             }
+            _ => {}
+        }
+        self.last = p;
+        if changed {
+            (self.emit)(Event::Presence { presence: p });
         }
     }
 }
 
-fn mtime(p: &std::path::Path) -> Option<SystemTime> {
+/// An exclusive lock next to the config file, held for the engine's life.
+fn take_lock(config: &Path) -> Result<File> {
+    let path = config.with_file_name("engine.lock");
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let f = File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            bail!("another vuoro is already running (lock {})", path.display())
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+fn mtime(p: &Path) -> Option<SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
@@ -186,23 +337,19 @@ mod tests {
         }
     }
 
+    fn usb(v: u16, p: u16) -> Trigger {
+        Trigger::Usb {
+            name: String::new(),
+            vendor_id: v,
+            product_id: p,
+            serial: None,
+        }
+    }
+
     fn cfg(mode: TriggerMode) -> Config {
         Config {
             trigger_mode: mode,
-            triggers: vec![
-                Trigger::Usb {
-                    name: String::new(),
-                    vendor_id: 1,
-                    product_id: 1,
-                    serial: None,
-                },
-                Trigger::Usb {
-                    name: String::new(),
-                    vendor_id: 2,
-                    product_id: 2,
-                    serial: None,
-                },
-            ],
+            triggers: vec![usb(1, 1), usb(2, 2)],
             ..Config::default()
         }
     }
@@ -219,5 +366,16 @@ mod tests {
         );
         assert_eq!(presence(&cfg(TriggerMode::Any), &[]), Some(Presence::Away));
         assert_eq!(presence(&Config::default(), &one), None);
+    }
+
+    #[test]
+    fn second_engine_is_refused() {
+        let dir = std::env::temp_dir().join(format!("vuoro-lock-{}", std::process::id()));
+        let cfg = dir.join("config.toml");
+        let first = take_lock(&cfg).unwrap();
+        assert!(take_lock(&cfg).is_err());
+        drop(first);
+        assert!(take_lock(&cfg).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

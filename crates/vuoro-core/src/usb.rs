@@ -1,7 +1,5 @@
 //! USB devices: listing them, and waiting for the bus to change.
 
-use std::sync::mpsc::Sender;
-
 use anyhow::Result;
 use futures_lite::StreamExt;
 use nusb::MaybeFuture;
@@ -64,13 +62,13 @@ pub fn list() -> Result<Vec<UsbDevice>> {
     Ok(out)
 }
 
-/// Send `()` on `tx` whenever a USB device is connected or disconnected.
-/// Blocks; run it on its own thread. Returns when `tx`'s receiver is gone.
-pub fn watch(tx: Sender<()>) -> Result<()> {
+/// Call `changed` whenever a USB device is connected or disconnected.
+/// Blocks; run it on its own thread. Returns once `changed` returns false.
+pub fn watch(mut changed: impl FnMut() -> bool) -> Result<()> {
     let mut events = nusb::watch_devices()?;
     futures_lite::future::block_on(async {
         while events.next().await.is_some() {
-            if tx.send(()).is_err() {
+            if !changed() {
                 break;
             }
         }

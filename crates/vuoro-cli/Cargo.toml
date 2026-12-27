@@ -6,8 +6,12 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
-[[bin]]
+[lib]
 name = "vuoro"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vuoro-cli"
 path = "src/main.rs"
 
 [dependencies]

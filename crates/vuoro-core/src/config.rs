@@ -121,9 +121,43 @@ impl Config {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, toml::to_string_pretty(self)?)?;
+        std::fs::write(&tmp, self.to_toml()?)?;
         std::fs::rename(&tmp, path)?;
         Ok(())
+    }
+}
+
+impl Config {
+    /// TOML with USB ids and inputs written in hex, the way they are printed
+    /// everywhere else, and each input named in a comment.
+    pub fn to_toml(&self) -> Result<String> {
+        let plain = toml::to_string_pretty(self)?;
+        let mut out = String::with_capacity(plain.len() + 128);
+        for line in plain.lines() {
+            let mut done = false;
+            if let Some((key, value)) = line.split_once(" = ")
+                && let Ok(n) = value.parse::<u16>() {
+                    match key {
+                        "vendor_id" | "product_id" => {
+                            out.push_str(&format!("{key} = 0x{n:04x}"));
+                            done = true;
+                        }
+                        "here" | "away" => {
+                            out.push_str(&format!(
+                                "{key} = 0x{n:02x}  # {}",
+                                crate::inputs::input_name(n)
+                            ));
+                            done = true;
+                        }
+                        _ => {}
+                    }
+                }
+            if !done {
+                out.push_str(line);
+            }
+            out.push('\n');
+        }
+        Ok(out)
     }
 }
 
@@ -149,7 +183,9 @@ mod tests {
             }],
             ..Config::default()
         };
-        let s = toml::to_string_pretty(&cfg).unwrap();
+        let s = cfg.to_toml().unwrap();
+        assert!(s.contains("vendor_id = 0x046d"), "{s}");
+        assert!(s.contains("away = 0x11  # HDMI 1"), "{s}");
         assert_eq!(toml::from_str::<Config>(&s).unwrap(), cfg);
     }
 

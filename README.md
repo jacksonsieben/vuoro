@@ -30,9 +30,15 @@ work laptop, needs nothing installed.
    (e.g. DisplayPort 1, this computer) and **when away** (e.g. HDMI 1, the
    other one). Monitors without DDC/CI are flagged, since vuoro can't switch
    them.
-3. **The daemon** (`vuoro run`) waits for the USB bus to settle after a KVM
-   switch, then sets VCP feature `0x60` (input source) on each monitor. It
-   reads the input back to verify and retries once.
+3. **The engine** waits for the USB bus to settle after a KVM switch, then
+   sets VCP feature `0x60` (input source) on each monitor. It reads the input
+   back to verify and retries once.
+
+vuoro is one app that lives in the **tray**. The tray menu shows where the
+desk is, switches by hand, pauses, and opens the settings window. Closing the
+window frees the webview, so only the tray and the engine keep running. On
+first run it checks that monitors are reachable and, on Linux, fixes i2c
+access with one password prompt. **Open at login** is a switch in settings.
 
 Starting the daemon or saving settings never flips a screen. Only a change in
 the triggers does.
@@ -48,39 +54,41 @@ Windows and macOS are compiled in CI but not yet tested on hardware.
 | USB hotplug | ✓ | ✓ | ✓ ([nusb]) |
 | Tested on hardware | ✓ | – | – |
 
-## Install (from source)
+## Install
+
+Packages and a one-line installer are coming with the first release. Until
+then, build from source:
 
 ```sh
-# Linux: libudev headers, and access to /dev/i2c-* (see below)
-cargo install --path crates/vuoro-cli
-
-# settings window
-cd app && bun install && bun run tauri build
+cd app && bun install && bun run tauri build --no-bundle
+./target/release/vuoro          # the app, in the tray
 ```
 
-### Linux: i2c access
-
-DDC/CI goes over i2c. Load the module and give your user access:
+On Linux the app offers to fix i2c access itself. By hand, the fix is:
 
 ```sh
-echo i2c-dev | sudo tee /etc/modules-load.d/i2c-dev.conf
-sudo modprobe i2c-dev
-sudo groupadd -f i2c
-echo 'KERNEL=="i2c-[0-9]*", GROUP="i2c", MODE="0660"' | sudo tee /etc/udev/rules.d/45-i2c.rules
-sudo udevadm control --reload && sudo udevadm trigger
-sudo usermod -aG i2c "$USER"   # log out and back in
+sudo modprobe i2c-dev && echo i2c-dev | sudo tee /etc/modules-load.d/vuoro-i2c.conf
+echo 'KERNEL=="i2c-[0-9]*", SUBSYSTEM=="i2c-dev", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/60-vuoro-i2c.rules
+sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=i2c-dev --action=change
 ```
 
-Then run the daemon as a user service: `cp contrib/vuoro.service ~/.config/systemd/user/ && systemctl --user enable --now vuoro`.
+### Headless
+
+For a machine without a desktop, `cargo install --path crates/vuoro-cli`
+gives `vuoro-cli`, the same commands without the GUI. Run `vuoro-cli run` as
+a user service with `contrib/vuoro.service`. Only one engine runs per user:
+a second one, from the app or the CLI, refuses to start.
 
 ## CLI
+
+The app binary takes the same commands, so `vuoro monitors` works too.
 
 ```text
 vuoro monitors [--caps]      monitors, DDC/CI support, current input
 vuoro usb                    connected USB devices, to pick triggers
 vuoro switch <monitor> <in>  switch now, e.g. `vuoro switch asus hdmi1`
 vuoro status                 are the triggers here or away?
-vuoro run                    the daemon
+vuoro run                    the engine without the tray
 vuoro config-path            where the config lives
 ```
 
@@ -128,8 +136,8 @@ only install on one side, and adds a settings UI.
 
 ```text
 crates/vuoro-core   config, DDC/CI monitors, USB, the switching engine
-crates/vuoro-cli    the `vuoro` binary: daemon and CLI
-app/                settings window (Tauri 2 + Svelte)
+crates/vuoro-cli    the commands, and `vuoro-cli`, a headless binary
+app/                the `vuoro` app: tray, engine, settings window (Tauri 2 + Svelte)
 ```
 
 `cd app && bun run dev` previews the UI in a browser with sample data.

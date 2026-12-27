@@ -44,8 +44,46 @@ fn key_and_name(d: &Display) -> (String, String) {
     if mfg.is_empty() && model.is_empty() {
         return (i.id.clone(), i.id.clone());
     }
-    let name = format!("{mfg} {model}").trim().to_string();
-    (format!("{mfg}:{model}:{serial}"), name)
+    (
+        format!("{mfg}:{model}:{serial}"),
+        display_name(&mfg, &model),
+    )
+}
+
+/// "ASUS XG27AQDMGR" from the EDID's three-letter vendor code, without
+/// doubling a brand the model name already carries ("BenQ GW2480").
+fn display_name(mfg: &str, model: &str) -> String {
+    let brand = vendor_name(mfg).unwrap_or(mfg);
+    if model.to_lowercase().starts_with(&brand.to_lowercase()) {
+        return model.to_string();
+    }
+    format!("{brand} {model}").trim().to_string()
+}
+
+/// Brand for common PNP vendor codes in monitor EDIDs.
+pub fn vendor_name(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "AAC" | "ACR" => "Acer",
+        "AOC" => "AOC",
+        "APP" => "Apple",
+        "AUS" => "ASUS",
+        "BNQ" => "BenQ",
+        "DEL" => "Dell",
+        "ENC" => "EIZO",
+        "GBT" => "Gigabyte",
+        "GSM" => "LG",
+        "HPN" | "HWP" => "HP",
+        "HKC" => "HKC",
+        "IVM" => "iiyama",
+        "LEN" => "Lenovo",
+        "MSI" => "MSI",
+        "NEC" => "NEC",
+        "PHL" => "Philips",
+        "SAM" | "SEC" => "Samsung",
+        "SNY" => "Sony",
+        "VSC" => "ViewSonic",
+        _ => return None,
+    })
 }
 
 /// Enumerate monitors and pair each with its key. The same monitor plugged in
@@ -126,6 +164,11 @@ impl Monitors {
         }
     }
 
+    /// Whether a monitor with this key was found.
+    pub fn has(&self, key: &str) -> bool {
+        self.displays.iter().any(|(k, _, _)| k == key)
+    }
+
     pub fn refresh(&mut self) {
         self.displays = enumerate();
     }
@@ -194,9 +237,22 @@ fn switch_display(d: &mut Display, key: &str, input: u16, verify: bool) -> Resul
 fn location(d: &Display) -> String {
     #[cfg(target_os = "linux")]
     if d.info.backend == ddc_hi::Backend::I2cDevice
-        && let Ok(rdev) = d.info.id.parse::<u64>() {
-            let minor = (rdev & 0xff) | ((rdev >> 12) & !0xff);
-            return format!("/dev/i2c-{minor}");
-        }
+        && let Ok(rdev) = d.info.id.parse::<u64>()
+    {
+        let minor = (rdev & 0xff) | ((rdev >> 12) & !0xff);
+        return format!("/dev/i2c-{minor}");
+    }
     format!("{}:{}", d.info.backend, d.info.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_name;
+
+    #[test]
+    fn names_monitors() {
+        assert_eq!(display_name("AUS", "XG27AQDMGR"), "ASUS XG27AQDMGR");
+        assert_eq!(display_name("BNQ", "BenQ GW2480"), "BenQ GW2480");
+        assert_eq!(display_name("XYZ", "Thing"), "XYZ Thing");
+    }
 }

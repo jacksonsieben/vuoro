@@ -5,7 +5,7 @@ Description=vuoro digital KVM (switch monitor inputs over DDC/CI)
 After=graphical-session.target
 
 [Service]
-ExecStart=%h/.cargo/bin/vuoro run
+ExecStart=%h/.cargo/bin/vuoro-cli run
 Restart=on-failure
 RestartSec=3
 

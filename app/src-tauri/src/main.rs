@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    vuoro_app_lib::run()
+    vuoro_app_lib::main_entry()
 }

@@ -3,8 +3,11 @@
   import {
     api,
     hex,
+    onStatus,
     usbLabel,
     type Config,
+    type EngineStatus,
+    type SystemCheck,
     type InputOption,
     type MonitorInfo,
     type MonitorRule,
@@ -23,6 +26,10 @@
   let saved = $state<"idle" | "saving" | "saved" | "error">("idle");
   let toast = $state("");
   let trying = $state<string | null>(null);
+  let engine = $state<EngineStatus | null>(null);
+  let check = $state<SystemCheck | null>(null);
+  let autostart = $state<boolean | null>(null);
+  let fixing = $state(false);
 
   // ---- loading -------------------------------------------------------------
 
@@ -45,7 +52,14 @@
   }
 
   onMount(() => {
+    let unlisten = () => {};
+    onStatus((s) => (engine = s)).then((u) => (unlisten = u));
     (async () => {
+      [engine, check, autostart] = await Promise.all([
+        api.status(),
+        api.systemCheck(),
+        api.getAutostart().catch(() => null),
+      ]);
       const [loaded, known, p] = await Promise.all([api.load(), api.knownInputs(), api.configPath()]);
       // Mark it saved before it becomes state, or autosave writes it back.
       lastSaved = JSON.stringify(loaded);
@@ -54,7 +68,10 @@
       await refreshUsb();
     })();
     const t = setInterval(refreshUsb, 2000);
-    return () => clearInterval(t);
+    return () => {
+      clearInterval(t);
+      unlisten();
+    };
   });
 
   // ---- autosave --------------------------------------------------------------
@@ -169,11 +186,48 @@
     }
   }
 
-  const presenceText: Record<Presence, string> = {
-    here: "Desk is here",
-    away: "Desk is away",
-    none: "No triggers yet",
-  };
+  // ---- app -------------------------------------------------------------------
+
+  async function fixAccess() {
+    fixing = true;
+    try {
+      check = await api.fixDdcAccess();
+      if (check.ddc_access === "ok") {
+        flash("Monitors are reachable now");
+        scan();
+      }
+    } catch (e) {
+      flash(String(e));
+    } finally {
+      fixing = false;
+    }
+  }
+
+  async function toggleAutostart(on: boolean) {
+    try {
+      autostart = await api.setAutostart(on);
+    } catch (e) {
+      flash(String(e));
+    }
+  }
+
+  async function sendNow(side: "here" | "away") {
+    await api.applyNow(side);
+    flash(side === "here" ? "Switching monitors to this computer…" : "Sending monitors to the other computer…");
+  }
+
+  // The pill: the engine's word when it runs, else what the config implies.
+  let pill = $derived.by<{ cls: string; text: string }>(() => {
+    if (engine?.error) return { cls: "error", text: "Not running" };
+    if (engine && !engine.running) return { cls: "none", text: "Starting…" };
+    if (engine?.paused) return { cls: "paused", text: "Paused" };
+    const p: Presence = engine?.presence ?? presence;
+    return {
+      here: { cls: "here", text: "Desk is here" },
+      away: { cls: "away", text: "Desk is away" },
+      none: { cls: "none", text: "No triggers yet" },
+    }[p];
+  });
 </script>
 
 <main>
@@ -187,8 +241,29 @@
         <p class="sub">Your monitors follow your keyboard.</p>
       </div>
     </div>
-    <span class="pill {presence}"><i></i>{presenceText[presence]}</span>
+    <span class="pill {pill.cls}" title={engine?.last ?? ""}><i></i>{pill.text}</span>
   </header>
+
+  {#if check && check.ddc_access !== "ok"}
+    <div class="banner warn">
+      <div class="grow">
+        <strong>Monitors can't be reached yet</strong>
+        <span>{check.detail}</span>
+      </div>
+      {#if check.can_fix}
+        <button class="solid" onclick={fixAccess} disabled={fixing}>{fixing ? "Fixing…" : "Fix"}</button>
+      {/if}
+    </div>
+  {/if}
+
+  {#if engine?.error}
+    <div class="banner warn">
+      <div class="grow">
+        <strong>Automatic switching is off</strong>
+        <span>{engine.error}</span>
+      </div>
+    </div>
+  {/if}
 
   {#if config}
     <section>
@@ -303,6 +378,47 @@
           {/if}
         </article>
       {/each}
+    </section>
+
+    <section>
+      <div class="section-head">
+        <div>
+          <h2>App</h2>
+          <p class="hint">vuoro lives in the tray. Closing this window keeps it running.</p>
+        </div>
+      </div>
+      <ul class="list">
+        {#if autostart !== null}
+          <li>
+            <label class="row">
+              <span class="grow">
+                <span class="name">Open at login</span>
+                <span class="hint">Starts quietly in the tray.</span>
+              </span>
+              <input type="checkbox" class="switch" checked={autostart} onchange={(e) => toggleAutostart(e.currentTarget.checked)} />
+            </label>
+          </li>
+        {/if}
+        <li>
+          <label class="row">
+            <span class="grow">
+              <span class="name">Pause automatic switching</span>
+              <span class="hint">Keep watching the triggers, but leave the monitors alone.</span>
+            </span>
+            <input type="checkbox" class="switch" checked={engine?.paused ?? false} disabled={!engine?.running} onchange={(e) => api.setPaused(e.currentTarget.checked)} />
+          </label>
+        </li>
+        <li>
+          <div class="row">
+            <span class="grow">
+              <span class="name">Switch now</span>
+              <span class="hint">{engine?.last ? `Last: ${engine.last}` : "Move every monitor by hand."}</span>
+            </span>
+            <button class="ghost" disabled={!engine?.running} onclick={() => sendNow("here")}>This computer</button>
+            <button class="ghost" disabled={!engine?.running} onclick={() => sendNow("away")}>Other computer</button>
+          </div>
+        </li>
+      </ul>
     </section>
 
     <footer>
@@ -429,6 +545,10 @@
   .pill.here i {
     background: var(--accent);
     box-shadow: 0 0 0 4px var(--accent-soft);
+  }
+  .pill.paused i,
+  .pill.error i {
+    background: var(--warn);
   }
   .pill.away i {
     background: var(--warn);
@@ -655,6 +775,40 @@
   }
   .switch:checked::after {
     transform: translateX(14px);
+  }
+
+  .banner {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 14px 16px;
+    border-radius: var(--radius);
+    margin-bottom: 20px;
+  }
+  .banner.warn {
+    background: var(--warn-soft);
+    color: var(--text);
+    border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+  }
+  .banner strong {
+    display: block;
+  }
+  .banner span {
+    color: var(--soft);
+  }
+  .solid {
+    border: 0;
+    border-radius: 10px;
+    padding: 8px 16px;
+    font-weight: 600;
+    background: var(--accent);
+    color: var(--panel);
+  }
+  .solid:disabled {
+    opacity: 0.6;
+  }
+  .row .hint {
+    font-size: 12px;
   }
 
   footer {
