@@ -1,0 +1,17 @@
+[package]
+name = "vuoro-core"
+description = "Switch monitor inputs over DDC/CI when USB devices come and go"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+toml.workspace = true
+tracing.workspace = true
+ddc-hi = "0.4"
+nusb = "0.2"
+futures-lite = "2"
+directories = "6"

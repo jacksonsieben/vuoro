@@ -1,0 +1,13 @@
+# systemd user unit: copy to ~/.config/systemd/user/ and run
+#   systemctl --user enable --now vuoro.service
+[Unit]
+Description=vuoro digital KVM (switch monitor inputs over DDC/CI)
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.cargo/bin/vuoro run
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
