@@ -244,6 +244,19 @@
     <span class="pill {pill.cls}" title={engine?.last ?? ""}><i></i>{pill.text}</span>
   </header>
 
+  {#if config && config.triggers.length === 0}
+    <div class="banner welcome">
+      <div class="grow">
+        <strong>Welcome. Two steps and you're set.</strong>
+        <ol>
+          <li>Under <em>Triggers</em>, switch on a USB device your KVM moves, like the mouse or keyboard receiver.</li>
+          <li>Under <em>Monitors</em>, pick the input for <em>while here</em> (this computer) and <em>when away</em> (the other one). <em>Try</em> shows an input for 5 seconds.</li>
+        </ol>
+        <span>Then press your KVM's button. vuoro keeps running in the tray.</span>
+      </div>
+    </div>
+  {/if}
+
   {#if check && check.ddc_access !== "ok"}
     <div class="banner warn">
       <div class="grow">
@@ -388,6 +401,19 @@
         </div>
       </div>
       <ul class="list">
+        {#if check}
+          <li>
+            <div class="row">
+              <span class="grow">
+                <span class="name">Monitor access <span class={["dot", check.ddc_access === "ok" ? "ok" : "bad"]}></span></span>
+                <span class="hint">{check.ddc_access === "ok" ? `Ready. ${check.detail}` : check.detail}</span>
+              </span>
+              {#if check.ddc_access !== "ok" && check.can_fix}
+                <button class="solid" onclick={fixAccess} disabled={fixing}>{fixing ? "Fixing…" : "Fix"}</button>
+              {/if}
+            </div>
+          </li>
+        {/if}
         {#if autostart !== null}
           <li>
             <label class="row">
@@ -795,6 +821,32 @@
   }
   .banner span {
     color: var(--soft);
+  }
+  .banner.welcome {
+    background: var(--accent-soft);
+    border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  }
+  .banner ol {
+    margin: 8px 0;
+    padding-left: 20px;
+    color: var(--text);
+  }
+  .banner li + li {
+    margin-top: 4px;
+  }
+  .dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    margin-left: 6px;
+    vertical-align: middle;
+  }
+  .dot.ok {
+    background: var(--accent);
+  }
+  .dot.bad {
+    background: var(--warn);
   }
   .solid {
     border: 0;

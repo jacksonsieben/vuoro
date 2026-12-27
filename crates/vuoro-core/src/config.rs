@@ -136,22 +136,23 @@ impl Config {
         for line in plain.lines() {
             let mut done = false;
             if let Some((key, value)) = line.split_once(" = ")
-                && let Ok(n) = value.parse::<u16>() {
-                    match key {
-                        "vendor_id" | "product_id" => {
-                            out.push_str(&format!("{key} = 0x{n:04x}"));
-                            done = true;
-                        }
-                        "here" | "away" => {
-                            out.push_str(&format!(
-                                "{key} = 0x{n:02x}  # {}",
-                                crate::inputs::input_name(n)
-                            ));
-                            done = true;
-                        }
-                        _ => {}
+                && let Ok(n) = value.parse::<u16>()
+            {
+                match key {
+                    "vendor_id" | "product_id" => {
+                        out.push_str(&format!("{key} = 0x{n:04x}"));
+                        done = true;
                     }
+                    "here" | "away" => {
+                        out.push_str(&format!(
+                            "{key} = 0x{n:02x}  # {}",
+                            crate::inputs::input_name(n)
+                        ));
+                        done = true;
+                    }
+                    _ => {}
                 }
+            }
             if !done {
                 out.push_str(line);
             }

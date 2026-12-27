@@ -24,6 +24,8 @@ use vuoro_core::{Config, Engine, MonitorInfo, UsbDevice, monitor, usb};
 
 type Res<T> = Result<T, String>;
 
+const TRAY_ID: &str = "vuoro";
+
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -90,7 +92,7 @@ fn publish(app: &AppHandle) {
         let _ = items.status.set_text(&line);
         let _ = items.pause.set_checked(status.paused);
     }
-    if let Some(tray) = app.tray_by_id("main") {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let tip = match &status.last {
             Some(l) => format!("vuoro · {line}\n{l}"),
             None => format!("vuoro · {line}"),
@@ -215,7 +217,9 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
 
-    TrayIconBuilder::with_id("main")
+    TrayIconBuilder::with_id(TRAY_ID)
+        // Shown by StatusNotifier hosts; without it they show the id.
+        .title("vuoro")
         .icon(app.default_window_icon().cloned().expect("bundled icon"))
         .tooltip("vuoro")
         .menu(&menu)
