@@ -1,0 +1,25 @@
+# Maintainer: Jackson Sieben
+# Binary package built from the release .deb. Update with
+# packaging/aur/update.sh <version> after a release is published.
+pkgname=vuoro-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="A digital KVM: switch monitor inputs over DDC/CI when your KVM moves USB devices"
+arch=('x86_64' 'aarch64')
+url="https://github.com/jacksonsieben/vuoro"
+license=('MIT OR Apache-2.0')
+depends=('webkit2gtk-4.1' 'gtk3' 'systemd-libs')
+provides=('vuoro')
+conflicts=('vuoro')
+source_x86_64=("$url/releases/download/v$pkgver/vuoro_${pkgver}_amd64.deb")
+source_aarch64=("$url/releases/download/v$pkgver/vuoro_${pkgver}_arm64.deb")
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  bsdtar -xf data.tar.* -C "$pkgdir"
+  # DDC/CI needs i2c-dev; the app can also set this up itself on first run.
+  install -Dm644 /dev/stdin "$pkgdir/usr/lib/modules-load.d/vuoro-i2c.conf" <<<"i2c-dev"
+  install -Dm644 /dev/stdin "$pkgdir/usr/lib/udev/rules.d/60-vuoro-i2c.rules" \
+    <<<'KERNEL=="i2c-[0-9]*", SUBSYSTEM=="i2c-dev", TAG+="uaccess"'
+}

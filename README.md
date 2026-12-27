@@ -56,8 +56,29 @@ Windows and macOS are compiled in CI but not yet tested on hardware.
 
 ## Install
 
-Packages and a one-line installer are coming with the first release. Until
-then, build from source:
+**Linux and macOS**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jacksonsieben/vuoro/main/install.sh | sh
+```
+
+**Windows** (PowerShell, no admin needed)
+
+```powershell
+irm https://raw.githubusercontent.com/jacksonsieben/vuoro/main/install.ps1 | iex
+```
+
+The script picks the right package: `.deb` on Debian/Ubuntu, `.rpm` on
+Fedora/openSUSE, the AppImage everywhere else, `.dmg` on macOS, and the
+installer on Windows. Then it starts vuoro. **Arch**: `yay -S vuoro-bin`. You
+can also download a file from
+[Releases](https://github.com/jacksonsieben/vuoro/releases).
+
+macOS builds are not notarized yet. The script clears the quarantine flag; if
+you install the `.dmg` by hand, right-click the app and choose *Open* the first
+time.
+
+### From source
 
 ```sh
 cd app && bun install && bun run tauri build --no-bundle

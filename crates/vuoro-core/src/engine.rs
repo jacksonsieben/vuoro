@@ -8,7 +8,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -183,17 +183,42 @@ impl Engine {
         })
     }
 
-    /// Run on a new thread; returns the handle to control it.
-    pub fn spawn(self) -> Result<(EngineHandle, JoinHandle<Result<()>>)> {
+    /// Create and run an engine on a new thread; returns once it has found
+    /// the monitors (or failed to start), with the handle to control it.
+    ///
+    /// The engine is built on its own thread because monitor handles are not
+    /// `Send` on Windows and macOS.
+    pub fn spawn(
+        path: PathBuf,
+        emit: impl Fn(Event) + Send + 'static,
+    ) -> Result<(EngineHandle, JoinHandle<Result<()>>)> {
         let (tx, rx) = channel();
+        let paused = Arc::new(AtomicBool::new(false));
         let handle = EngineHandle {
             tx: tx.clone(),
-            paused: self.paused.clone(),
+            paused: paused.clone(),
         };
+        let (ready_tx, ready_rx) = sync_channel::<Result<(), String>>(1);
         let join = std::thread::Builder::new()
             .name("vuoro-engine".into())
-            .spawn(move || self.run_with(tx, rx))?;
-        Ok((handle, join))
+            .spawn(move || {
+                let mut engine = match Engine::new(path, emit) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        let msg = format!("{e:#}");
+                        let _ = ready_tx.send(Err(msg.clone()));
+                        bail!(msg);
+                    }
+                };
+                engine.paused = paused;
+                let _ = ready_tx.send(Ok(()));
+                engine.run_with(tx, rx)
+            })?;
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok((handle, join)),
+            Ok(Err(msg)) => bail!(msg),
+            Err(_) => bail!("the engine thread died while starting"),
+        }
     }
 
     /// Run on this thread forever (the CLI daemon).

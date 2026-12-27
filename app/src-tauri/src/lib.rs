@@ -124,10 +124,9 @@ fn start_engine(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let emitter = app.clone();
-        let started = Engine::new(Config::default_path(), move |ev| {
+        let started = Engine::spawn(Config::default_path(), move |ev| {
             on_engine_event(&emitter, ev)
-        })
-        .and_then(Engine::spawn);
+        });
         let state = app.state::<AppState>();
         match started {
             Ok((handle, join)) => {
