@@ -12,8 +12,34 @@ permissions:
   contents: write
 
 jobs:
+  # One draft release for every build job to upload into; letting each job
+  # create its own races and leaves several drafts with the files split.
+  draft:
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.create.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: create
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          tag="v$version"
+          if [ "${{ github.ref_type }}" = tag ] && [ "${{ github.ref_name }}" != "$tag" ]; then
+            echo "::error::tag ${{ github.ref_name }} does not match Cargo.toml version $version"; exit 1
+          fi
+          id=$(gh api "repos/${{ github.repository }}/releases" --jq ".[] | select(.tag_name == \"$tag\" and .draft) | .id" | head -n1)
+          if [ -z "$id" ]; then
+            id=$(gh api "repos/${{ github.repository }}/releases" -X POST \
+              -f tag_name="$tag" -f target_commitish="${{ github.sha }}" -f name="vuoro $tag" \
+              -F draft=true -f body="$(cat .github/release-notes.md)" --jq .id)
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.name }}
+    needs: draft
     strategy:
       fail-fast: false
       matrix:
@@ -31,7 +57,9 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libudev-dev libwebkit2gtk-4.1-dev librsvg2-dev patchelf xdg-utils
+          # appindicator is not used at runtime (the tray speaks D-Bus via
+          # ksni), but the bundler insists on finding it.
+          sudo apt-get install -y libudev-dev libwebkit2gtk-4.1-dev librsvg2-dev patchelf xdg-utils libayatana-appindicator3-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -48,20 +76,4 @@ jobs:
           projectPath: app
           tauriScript: bun run tauri
           args: ${{ matrix.args }}
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
-          releaseName: vuoro ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
-          releaseBody: |
-            Install with one command:
-
-            ```sh
-            # Linux and macOS
-            curl -fsSL https://raw.githubusercontent.com/jacksonsieben/vuoro/main/install.sh | sh
-            ```
-            ```powershell
-            # Windows
-            irm https://raw.githubusercontent.com/jacksonsieben/vuoro/main/install.ps1 | iex
-            ```
-
-            Or pick a file below: `.AppImage` runs on any Linux, `.deb` for Debian/Ubuntu, `.rpm` for Fedora/openSUSE, `-setup.exe` for Windows, `.dmg` for macOS (Apple silicon: `aarch64`, Intel: `x64`).
-          releaseDraft: true
-          prerelease: false
+          releaseId: ${{ needs.draft.outputs.id }}
