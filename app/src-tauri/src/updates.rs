@@ -127,7 +127,7 @@ pub async fn check(app: &AppHandle, install: bool) {
                 s.last_checked = Some(now.to_string());
             });
             if install {
-                install_update(app, update).await;
+                install_update(app, update, true).await;
             }
         }
         Ok(None) => update_state(app, |s| {
@@ -152,7 +152,7 @@ pub async fn install_now(app: &AppHandle) {
     }
     match app.updater().map(|u| async move { u.check().await }) {
         Ok(fut) => match fut.await {
-            Ok(Some(update)) => install_update(app, update).await,
+            Ok(Some(update)) => install_update(app, update, false).await,
             Ok(None) => update_state(app, |s| s.available = None),
             Err(e) => update_state(app, |s| s.error = Some(e.to_string())),
         },
@@ -160,13 +160,15 @@ pub async fn install_now(app: &AppHandle) {
     }
 }
 
-async fn install_update(app: &AppHandle, update: tauri_plugin_updater::Update) {
+/// `quiet` (an automatic update) restarts into the tray only; a restart the
+/// user asked for opens the window again.
+async fn install_update(app: &AppHandle, update: tauri_plugin_updater::Update, quiet: bool) {
     update_state(app, |s| s.installing = true);
     info!("installing {}", update.version);
     match update.download_and_install(|_, _| {}, || {}).await {
         Ok(()) => {
             info!("update installed, restarting");
-            app.restart();
+            restart(app, quiet);
         }
         Err(e) => {
             warn!("update failed: {e}");
@@ -175,5 +177,63 @@ async fn install_update(app: &AppHandle, update: tauri_plugin_updater::Update) {
                 s.error = Some(e.to_string());
             });
         }
+    }
+}
+
+/// Start the new version and exit. Unlike `AppHandle::restart`, this can pass
+/// `--hidden`, and it doesn't hand an AppImage's environment to the next
+/// AppImage: that points at the old image's mount (/tmp/.mount_*), which then
+/// can't be unmounted, so every update would leave the old one running.
+fn restart(app: &AppHandle, hidden: bool) -> ! {
+    let exe = tauri::process::current_binary(&app.env());
+    let mut cmd = match &exe {
+        Ok(exe) => std::process::Command::new(exe),
+        Err(e) => {
+            warn!("can't find the new binary ({e}), using tauri's restart");
+            app.restart();
+        }
+    };
+    if hidden {
+        cmd.arg("--hidden");
+    }
+    if let Some(dir) = std::env::var_os("APPDIR") {
+        clean_appimage_env(&mut cmd, &dir.to_string_lossy());
+    }
+    app.cleanup_before_exit();
+    match cmd.spawn() {
+        Ok(_) => std::process::exit(0),
+        Err(e) => {
+            warn!("restart failed ({e}), using tauri's restart");
+            app.restart();
+        }
+    }
+}
+
+/// Drop what the AppImage runtime added: its own variables, and every
+/// path-list entry inside an AppImage mount. The new AppImage adds its own.
+fn clean_appimage_env(cmd: &mut std::process::Command, appdir: &str) {
+    for var in ["APPDIR", "APPIMAGE", "ARGV0", "OWD"] {
+        cmd.env_remove(var);
+    }
+    let mounted = |p: &str| p.starts_with(appdir) || p.contains("/.mount_");
+    for (key, value) in std::env::vars_os() {
+        let (Some(key), Some(value)) = (key.to_str(), value.to_str()) else {
+            continue;
+        };
+        if !value.contains("/.mount_") && !value.starts_with(appdir) {
+            continue;
+        }
+        let kept: Vec<&str> = value
+            .split(':')
+            .filter(|p| !p.is_empty() && !mounted(p))
+            .collect();
+        if kept.is_empty() {
+            cmd.env_remove(key);
+        } else {
+            cmd.env(key, kept.join(":"));
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        cmd.current_dir(home);
     }
 }
